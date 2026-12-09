@@ -5,10 +5,13 @@
   'use strict';
 
   const SEED_FILE = 'นำเข้าข้อมูลตู้ไข่-เริ่มต้น.json';
-  const SUPABASE_SDK = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
+  // เก็บไลบรารีไว้ในโปรเจกต์เอง ไม่พึ่ง CDN ภายนอก (ถ้า CDN ล่ม/ถูกบล็อก แอพจะต่อฐานข้อมูลไม่ได้)
+  const SUPABASE_SDK = 'assets/vendor/supabase-2.120.0.js';
 
   let cabinets = [];        // cache ทั้งหมดในหน่วยความจำ
   let currentPhotos = [];   // รูปในฟอร์ม: File (ใหม่) หรือรูปเดิม (Blob ในโหมดเครื่อง / {path,url,thumb} ในโหมดคลาวด์)
+  let formOpenPhotos = [];  // รูปของตู้ ณ ตอนเปิดฟอร์ม ใช้แยกว่า "ผู้ใช้ลบเอง" หรือ "คนอื่นเพิ่งเพิ่ม"
+  let cloudLoaded = false;  // โหมดคลาวด์: โหลดข้อมูลจากเซิร์ฟเวอร์สำเร็จแล้วหรือยัง
   let editingId = null;     // null = โหมดเพิ่มใหม่
   let detailId = null;
   let showAll = false;      // true = โหมด "ดูข้อมูลทั้งหมด"
@@ -219,14 +222,15 @@
     return {
       label: '☁ ฐานข้อมูลกลาง',
       async init(cfg) {
-        await loadScript(SUPABASE_SDK);
+        if (sb) return;
+        if (!window.supabase) await loadScript(SUPABASE_SDK);
         sb = window.supabase.createClient(cfg.url, cfg.anonKey);
       },
-      // โหลดครั้งแรก แล้วฟังการเปลี่ยนแปลงแบบทันที: ใครแก้จากเครื่องไหน ทุกเครื่องเห็นตาม
-      async subscribe(onChange) {
-        try { await fetchAll(); }
-        catch (err) { console.error(err); showToast('เชื่อมต่อฐานข้อมูลกลางไม่ได้: ' + (err.message || err)); }
-        onChange();
+      // โหลดทั้งหมดจากเซิร์ฟเวอร์ ล้มเหลว = throw (ห้ามถือว่า "ว่าง")
+      load: fetchAll,
+      // ฟังการเปลี่ยนแปลงแบบทันที: ใครแก้จากเครื่องไหน ทุกเครื่องเห็นตาม
+      listen(onChange) {
+        if (channel) return;
         channel = sb.channel('cabinets-live')
           .on('postgres_changes', { event: '*', schema: 'public', table: TABLE }, async () => {
             try { await fetchAll(); onChange(); } catch (err) { console.error(err); }
@@ -235,7 +239,16 @@
       },
       async save(data, { kept, newFiles, oldPhotos }) {
         const id = data.id;
-        const photos = kept.filter((p) => p && p.url).map(keepPhoto);
+        let photos = kept.filter((p) => p && p.url).map(keepPhoto);
+        // เครื่องนี้อาจถือข้อมูลเก่า: อ่านรูปล่าสุดของตู้นี้จากเซิร์ฟเวอร์ก่อน จะได้ไม่เขียนทับรูปที่คนอื่นเพิ่งเพิ่ม/ลบ
+        const { data: fresh, error: freshErr } = await sb.from(TABLE).select('photos').eq('id', id).maybeSingle();
+        if (freshErr) throw new Error(freshErr.message);
+        if (fresh && Array.isArray(fresh.photos)) {
+          const known = new Set((oldPhotos || []).map((p) => p && p.path));
+          const onServer = new Set(fresh.photos.map((p) => p && p.path));
+          photos = photos.filter((p) => onServer.has(p.path));
+          photos.push(...fresh.photos.filter((p) => p && p.url && !known.has(p.path)).map(keepPhoto));
+        }
         for (const f of newFiles) photos.push(await makePhoto(id, f));
         const removed = (oldPhotos || []).filter((p) => p && p.path && !photos.some((k) => k.path === p.path));
         await deletePhotos(removed);
@@ -320,7 +333,9 @@
 
     if (cabinets.length === 0) {
       list.innerHTML = '';
-      empty.textContent = 'ยังไม่มีตู้ไข่ที่บันทึกไว้ กดปุ่ม "เพิ่มตู้ไข่ใหม่" เพื่อเพิ่มตู้แรก';
+      empty.textContent = (cloudMode && !cloudLoaded)
+        ? 'ยังโหลดข้อมูลจากฐานข้อมูลกลางไม่ได้ ข้อมูลไม่ได้หาย กด "ลองใหม่" ด้านบน'
+        : 'ยังไม่มีตู้ไข่ที่บันทึกไว้ กดปุ่ม "เพิ่มตู้ไข่ใหม่" เพื่อเพิ่มตู้แรก';
       empty.classList.remove('hidden');
       count.textContent = '';
       return;
@@ -453,8 +468,10 @@
       $('#fKey').value = c.keyNumber || '';
       $('#fNote').value = c.note || '';
       currentPhotos = [...(c.photos || [])];
+      formOpenPhotos = [...(c.photos || [])];
       renderPhotoPreview();
     } else {
+      formOpenPhotos = [];
       $('#formTitle').textContent = 'เพิ่มตู้ไข่ใหม่';
     }
     views('viewForm');
@@ -510,7 +527,7 @@
       const newFiles = currentPhotos.filter((p) => p instanceof File);
       const data = { ...cab, name, location: locationVal, keyNumber: $('#fKey').value.trim(), note: $('#fNote').value.trim(), updatedAt: now };
 
-      const saved = await store.save(data, { kept, newFiles, oldPhotos: cab.photos || [] });
+      const saved = await store.save(data, { kept, newFiles, oldPhotos: formOpenPhotos });
       if (isNew) cabinets.push(saved); else Object.assign(cab, saved);
 
       showToast('บันทึกแล้ว');
@@ -563,6 +580,7 @@
   };
 
   async function exportData() {
+    if (cloudMode && !cloudLoaded) { showToast('ยังโหลดข้อมูลไม่ได้ กด "ลองใหม่" ก่อน'); return; }
     showToast('กำลังเตรียมไฟล์สำรอง...');
     const payload = { version: 2, mode: cloudMode ? 'cloud' : 'local', exportedAt: new Date().toISOString(), cabinets: [] };
     for (const c of cabinets) {
@@ -584,6 +602,7 @@
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
+    if (cloudMode && !cloudLoaded) { showToast('ยังโหลดข้อมูลไม่ได้ กด "ลองใหม่" ก่อน'); return; }
     if (!confirm('การกู้คืนจะแทนที่ข้อมูลปัจจุบันทั้งหมด' + (cloudMode ? ' (ทุกคนที่ใช้ลิงก์นี้จะเห็นการเปลี่ยนแปลง)' : '') + ' ต้องการดำเนินการต่อหรือไม่?')) return;
     try {
       const payload = JSON.parse(await file.text());
@@ -600,9 +619,10 @@
     }
   });
 
-  // ไฟล์เริ่มต้นในโฟลเดอร์: ฐานข้อมูลว่าง → โหลดทั้งชุด
-  // เคยโหลดชุดเก่าไปแล้ว → เติมเฉพาะเลขกุญแจที่ยังว่างตาม id ไม่ทับที่ผู้ใช้กรอกเอง
+  // เฉพาะโหมดเก็บในเครื่อง: ฐานข้อมูลว่าง → โหลดทั้งชุด / เคยโหลดชุดเก่า → เติมเลขกุญแจที่ยังว่าง
+  // ห้ามทำในโหมดคลาวด์: ถ้าโหลดพลาดแล้วเข้าใจว่า "ว่าง" จะเขียนชุดตั้งต้นทับข้อมูลจริงของทุกคน
   async function seedFromStarterFile() {
+    if (cloudMode) return;
     let payload;
     try {
       const resp = await fetch(encodeURIComponent(SEED_FILE));
@@ -643,35 +663,69 @@
     chip.hidden = false;
   }
 
+  // ---------- เชื่อมต่อฐานข้อมูลกลาง ----------
+  function onCloudChange() {
+    renderList();
+    if (detailId && !$('#viewDetail').classList.contains('hidden')) openDetail(detailId);
+  }
+
+  function setLoadError(on) {
+    $('#loadError').classList.toggle('hidden', !on);
+    $('#btnShowAll').classList.toggle('hidden', !cloudLoaded); // ยังโหลดไม่ได้ ห้ามโชว์ "0 ตู้" ให้เข้าใจผิด
+  }
+
+  // โหลดไม่ได้ = แจ้งชัด ๆ พร้อมปุ่มลองใหม่ ไม่สลับไปใช้ข้อมูลในเครื่องเงียบ ๆ และไม่แสดงเป็น "0 ตู้"
+  let connecting = false;
+  async function connectCloud(quiet) {
+    if (connecting) return;
+    connecting = true;
+    if (!quiet) { $('#loadStatus').classList.remove('hidden'); setLoadError(false); }
+    try {
+      // ไลบรารีลองซ้ำเองอยู่แล้วเมื่อเน็ตสะดุด ที่นี่แค่กันค้างไม่มีกำหนด
+      let lastErr = null;
+      try {
+        await Promise.race([
+          (async () => { await CloudStore.init(window.TUKAI_SUPABASE); await CloudStore.load(); })(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('หมดเวลารอ 12 วินาที')), 12000)),
+        ]);
+      } catch (err) {
+        lastErr = err;
+      }
+      if (lastErr) {
+        console.error(lastErr);
+        if (!cloudLoaded) setLoadError(true); // เคยโหลดได้แล้วก็ใช้ข้อมูลที่ค้างอยู่บนจอต่อไป
+        return;
+      }
+      cloudLoaded = true;
+      setLoadError(false);
+      CloudStore.listen(onCloudChange);
+      onCloudChange();
+    } finally {
+      $('#loadStatus').classList.add('hidden');
+      connecting = false;
+    }
+  }
+
+  $('#btnRetry').onclick = () => connectCloud(false);
+  // มือถือพักจอ/สลับแอพ การเชื่อมต่อสดมักหลุด → กลับมาหน้าแอพหรือเน็ตกลับมาให้โหลดล่าสุดใหม่
+  document.addEventListener('visibilitychange', () => { if (cloudMode && !document.hidden) connectCloud(true); });
+  window.addEventListener('online', () => { if (cloudMode) connectCloud(true); });
+
   // ---------- init ----------
   (async function init() {
     const cfg = window.TUKAI_SUPABASE;
-    if (cfg && cfg.url && cfg.anonKey) {
-      try {
-        await CloudStore.init(cfg);
-        store = CloudStore;
-        cloudMode = true;
-      } catch (err) {
-        console.error(err);
-        showToast('เชื่อมต่อฐานข้อมูลกลางไม่ได้ ใช้ข้อมูลในเครื่องแทน');
-      }
-    }
-    if (!store) {
+    cloudMode = !!(cfg && cfg.url && cfg.anonKey);
+    if (cloudMode) {
+      store = CloudStore;
+      setModeChip();
+      await connectCloud(false);
+    } else {
       store = LocalStore;
+      setModeChip();
       await LocalStore.init();
       cabinets = await LocalStore.all();
+      await seedFromStarterFile();
     }
-    setModeChip();
-
-    if (cloudMode) {
-      $('#resultCount').textContent = 'กำลังโหลดข้อมูลจากฐานข้อมูลกลาง...';
-      await CloudStore.subscribe(() => {
-        renderList();
-        if (detailId && !$('#viewDetail').classList.contains('hidden')) openDetail(detailId);
-      });
-    }
-
-    await seedFromStarterFile();
     renderList();
   })();
 })();

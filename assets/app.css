@@ -96,3 +96,7 @@ body{min-height:100vh;font-size:15.5px}
 @media(max-width:380px){
   .item-thumb{width:52px;height:52px}
 }
+
+/* แจ้งเมื่อโหลดจากฐานข้อมูลกลางไม่ได้ */
+.load-error{margin-top:16px;padding:14px;border:1px solid rgb(220 38 38/.35);background:rgb(220 38 38/.06);border-radius:14px;color:rgb(var(--ink));display:flex;flex-direction:column;gap:8px;font-size:14.5px}
+.load-error b{color:#b3261e;font-size:16px}

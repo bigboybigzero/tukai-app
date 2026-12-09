@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>เช็คตู้ไข่</title>
 <link rel="stylesheet" href="assets/skin.css">
-<link rel="stylesheet" href="assets/app.css?v=7">
+<link rel="stylesheet" href="assets/app.css?v=9">
 </head>
 <body>
 
@@ -24,6 +24,13 @@
     <div class="searchbar">
       <input id="searchInput" type="text" placeholder="พิมพ์ชื่อร้าน / สถานที่ เพื่อค้นหา...">
       <button type="button" class="clear-btn hidden" id="btnClearSearch" title="ล้างคำค้นหา">✕</button>
+    </div>
+
+    <div id="loadStatus" class="muted small hidden" style="padding:10px 2px 0">กำลังโหลดข้อมูลจากฐานข้อมูลกลาง...</div>
+    <div id="loadError" class="load-error hidden">
+      <b>โหลดข้อมูลไม่ได้ในตอนนี้</b>
+      <div>ข้อมูลและรูปยังอยู่ครบบนฐานข้อมูลกลาง ไม่ได้หาย ตรวจอินเทอร์เน็ตแล้วกดลองใหม่</div>
+      <button type="button" class="big-btn" id="btnRetry">ลองใหม่</button>
     </div>
 
     <div id="homeActions" class="home-actions">
@@ -78,7 +85,7 @@
 <input type="file" id="importFile" accept="application/json" class="hidden">
 <div class="toast" id="toast"></div>
 
-<script src="assets/supabase-config.js?v=8"></script>
-<script src="assets/app.js?v=8"></script>
+<script src="assets/supabase-config.js?v=9"></script>
+<script src="assets/app.js?v=9"></script>
 </body>
 </html>
